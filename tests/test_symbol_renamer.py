@@ -45,6 +45,7 @@ from ohm_mcp.refactoring.symbol_renamer import (
     VALID_SYMBOL_TYPES,
     VALID_SCOPES,
 )
+from ohm_mcp.refactoring.python_version_compat import has_ast_node_type
 
 
 # =============================================================================
@@ -1102,6 +1103,7 @@ class TestWarningSystem:
         assert result.can_proceed is True
         assert result.requires_manual_review is False
         assert len(result.warnings) == 0
+        assert result.version_warnings == []
     
     def test_edge_case_analysis_add_warning(self):
         """Test adding warnings to EdgeCaseAnalysisResult."""
@@ -1142,6 +1144,7 @@ class TestWarningSystem:
             message="Test"
         ))
         result.dynamic_accesses.append({'function': 'getattr', 'line': 10})
+        result.version_warnings.append({'feature': 'Match Statement'})
         
         d = result.to_dict()
         
@@ -1150,6 +1153,44 @@ class TestWarningSystem:
         assert 'warning_count' in d
         assert 'warnings' in d
         assert 'dynamic_accesses' in d
+        assert 'version_warnings' in d
+
+
+# =============================================================================
+# PYTHON 3.10+ MATCH PATTERN TESTS
+# =============================================================================
+
+class TestMatchPatternRenaming:
+    """Tests for renaming symbols in match/case pattern bindings."""
+
+    def test_rename_match_pattern_variable(self, temp_project: str, renamer: SymbolRenamer):
+        """Ensure match pattern bindings are updated during variable renames."""
+        if not has_ast_node_type('Match'):
+            pytest.skip("Match statements not supported in this Python version")
+
+        file_path = os.path.join(temp_project, "match_case.py")
+        code = '''def handle(cmd):
+    match cmd:
+        case ["load", filename]:
+            return filename
+        case ["save", filename]:
+            return filename
+'''
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write(code)
+
+        result = renamer.rename_symbol(
+            project_root=temp_project,
+            old_name="filename",
+            new_name="path",
+            symbol_type="variable"
+        )
+
+        assert result["success"] is True
+        updated = result["refactored_files"][file_path]
+        assert 'case ["load", path]:' in updated
+        assert 'case ["save", path]:' in updated
+        assert 'return path' in updated
 
 
 # =============================================================================

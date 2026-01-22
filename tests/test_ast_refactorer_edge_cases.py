@@ -29,6 +29,12 @@ from ohm_mcp.refactoring.ast_refactorer import (
     ASTRefactorer,
     CohesionAnalyzer,
 )
+from ohm_mcp.refactoring.python_version_compat import (
+    has_ast_node_type,
+    supports_exception_groups,
+    supports_match_statement,
+    supports_union_type_syntax,
+)
 
 
 # =============================================================================
@@ -596,6 +602,49 @@ def walrus_operator_code() -> str:
                     results.append((processed, n))
             
             return results
+    ''').strip()
+
+
+# =============================================================================
+# TEST CODE FIXTURES - Match/Case, Union Types, Exception Groups
+# =============================================================================
+
+@pytest.fixture
+def match_statement_code() -> str:
+    """Code with match/case statement (Python 3.10+)."""
+    return textwrap.dedent('''
+        def handle(value):
+            match value:
+                case 0:
+                    result = "zero"
+                case [x, y]:
+                    result = x + y
+            return result
+    ''').strip()
+
+
+@pytest.fixture
+def union_type_annotation_code() -> str:
+    """Code with union type syntax in annotations (Python 3.10+)."""
+    return textwrap.dedent('''
+        def process(items):
+            total: int | None = None
+            for item in items:
+                total = (total or 0) + item
+            return total
+    ''').strip()
+
+
+@pytest.fixture
+def exception_group_code() -> str:
+    """Code with exception groups (Python 3.11+)."""
+    return textwrap.dedent('''
+        def run():
+            try:
+                raise ExceptionGroup("errors", [ValueError("x")])
+            except* ValueError as exc:
+                handle(exc)
+            return True
     ''').strip()
 
 
@@ -1342,6 +1391,68 @@ class TestWalrusOperator:
         
         assert result["success"] is True
         # Variable 'n' defined by walrus should be tracked
+
+
+# =============================================================================
+# TEST CLASSES - Python 3.10+ and 3.11+ Features
+# =============================================================================
+
+class TestMatchAndUnionAndExceptionGroups:
+    """Tests for match/case, union type syntax, and exception groups."""
+
+    def test_extract_with_match_statement(
+        self, refactorer: ASTExtractMethodRefactorer, match_statement_code: str
+    ):
+        """Test extraction of code containing match/case."""
+        if not has_ast_node_type('Match') or not supports_match_statement():
+            pytest.skip("Match statements not supported in this Python version")
+
+        result = refactorer.extract_method(
+            match_statement_code,
+            start_line=2,
+            end_line=6,
+            new_function_name="handle_match",
+            file_path="match_case.py"
+        )
+
+        assert result["success"] is True
+        assert result["edge_cases"]["has_match_statement"] is True
+
+    def test_extract_with_union_type_syntax(
+        self, refactorer: ASTExtractMethodRefactorer, union_type_annotation_code: str
+    ):
+        """Test extraction of code containing union type syntax."""
+        if not supports_union_type_syntax():
+            pytest.skip("Union type syntax not supported in this Python version")
+
+        result = refactorer.extract_method(
+            union_type_annotation_code,
+            start_line=2,
+            end_line=4,
+            new_function_name="compute_total",
+            file_path="union_type.py"
+        )
+
+        assert result["success"] is True
+        assert result["edge_cases"]["has_union_type_syntax"] is True
+
+    def test_extract_with_exception_groups(
+        self, refactorer: ASTExtractMethodRefactorer, exception_group_code: str
+    ):
+        """Test extraction of code containing exception groups (except*)."""
+        if not supports_exception_groups():
+            pytest.skip("Exception groups not supported in this Python version")
+
+        result = refactorer.extract_method(
+            exception_group_code,
+            start_line=2,
+            end_line=5,
+            new_function_name="run_group",
+            file_path="exceptions.py"
+        )
+
+        assert result["success"] is True
+        assert result["edge_cases"]["has_exception_groups"] is True
 
 
 # =============================================================================

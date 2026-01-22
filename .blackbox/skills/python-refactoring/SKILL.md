@@ -9,6 +9,78 @@ description: Expert Python code refactoring and architecture analysis using AST-
 
 This skill provides comprehensive Python code refactoring capabilities using Abstract Syntax Tree (AST) analysis [memory:1]. It handles all corner cases and edge cases in Python refactoring scenarios, from simple function extraction to complex architectural transformations.
 
+## Python Version Compatibility
+
+This skill supports Python 3.8+ language features with automatic version detection:
+
+| Feature | Min Version | AST Node | Status |
+|---------|-------------|----------|--------|
+| Walrus Operator (`:=`) | 3.8 | `NamedExpr` | ✅ Fully Supported |
+| Positional-Only Params (`/`) | 3.8 | `arguments.posonlyargs` | ✅ Fully Supported |
+| Match/Case Statements | 3.10 | `Match`, `match_case` | ✅ Fully Supported |
+| Union Type Syntax (`X \| Y`) | 3.10 | `BinOp` with `BitOr` | ✅ Fully Supported |
+| Exception Groups (`except*`) | 3.11 | `TryStar` | ✅ Fully Supported |
+| F-string Improvements | 3.12 | `JoinedStr` | ✅ Fully Supported |
+| Type Parameter Syntax | 3.12 | `TypeAlias` | ✅ Fully Supported |
+
+### Version Detection
+
+The refactoring tools automatically detect the Python version and:
+1. **Skip** features not supported by the current Python version
+2. **Warn** when code uses features requiring a newer Python version
+3. **Preserve** version-specific syntax during refactoring operations
+
+Implementation note: version checks and feature detection are centralized in
+`python_version_compat.py`, and refactoring workflows should surface these
+warnings in analysis results (e.g., edge case analysis in symbol renaming and
+extract-method operations).
+
+### Feature-Specific Handling
+
+#### Walrus Operator (`:=`) - Python 3.8+
+```python
+# Detected and preserved in extract_method and rename_symbol
+if (n := len(items)) > 10:
+    process(n)
+```
+- Variables defined by walrus operator are tracked as both defined and used
+- Properly captured as output variables when extracting methods
+
+#### Match/Case Statements - Python 3.10+
+```python
+# Pattern variables are tracked for renaming
+match command:
+    case "quit":
+        return
+    case ["load", filename]:  # 'filename' is a pattern variable
+        load_file(filename)
+```
+- Pattern variables in case clauses are detected
+- Subject expressions are analyzed for variable references
+
+#### Type Union Syntax (`X | Y`) - Python 3.10+
+```python
+# Preserved in type annotations during refactoring
+def process(value: int | str | None) -> list[int] | None:
+    ...
+```
+- Union syntax in annotations is detected and preserved
+- Works with both function annotations and variable annotations
+
+#### Exception Groups (`except*`) - Python 3.11+
+```python
+# Exception group syntax is preserved
+try:
+    async with asyncio.TaskGroup() as tg:
+        tg.create_task(task1())
+except* ValueError as eg:
+    handle_value_errors(eg)
+except* TypeError as eg:
+    handle_type_errors(eg)
+```
+- `TryStar` nodes are detected and handled
+- Exception types in groups are tracked
+
 ## Core Capabilities
 
 ### 1. Architecture Analysis

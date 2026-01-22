@@ -10,6 +10,13 @@ This module provides comprehensive symbol renaming with edge case handling for:
 - Imported name propagation across all files
 - Namespace conflicts with built-in names
 
+Python 3.8+ Language Feature Support:
+- Walrus operator (:=) - Python 3.8+: Detects and preserves in rename operations
+- Match/case statements - Python 3.10+: Handles pattern matching variables
+- Type union syntax (X | Y) - Python 3.10+: Preserves in type annotations
+- Exception groups (except*) - Python 3.11+: Handles exception group syntax
+- F-string improvements - Python 3.12+: Handles complex f-string expressions
+
 Edge Case Behavior:
     - Magic methods (__init__, __str__, etc.) cannot be renamed (raises MagicMethodRenameError)
     - Renaming to Python built-in names raises BuiltinConflictError
@@ -18,6 +25,13 @@ Edge Case Behavior:
     - String literal references in docstrings/comments generate warnings
     - Overridden methods generate inheritance contract warnings
     - All operations support rollback on conflict detection
+    - Version-specific features generate appropriate warnings
+
+Version Compatibility:
+    - Python 3.8+: Walrus operator (:=), positional-only parameters
+    - Python 3.10+: Match/case statements, union type syntax (X | Y)
+    - Python 3.11+: Exception groups (except*)
+    - Python 3.12+: F-string improvements, type parameter syntax
 """
 
 import ast
@@ -29,6 +43,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Dict, List, Optional, Set, Tuple, Any
+
+# Import version compatibility utilities
+from .python_version_compat import (
+    supports_walrus_operator,
+    supports_match_statement,
+    supports_union_type_syntax,
+    supports_exception_groups,
+    supports_fstring_arbitrary_expressions,
+    detect_version_specific_features,
+    get_python_version_string,
+    has_ast_node_type,
+    CompatibilityWarning,
+)
 
 
 # =============================================================================
@@ -199,6 +226,7 @@ class EdgeCaseAnalysisResult:
     string_references: List[Dict[str, Any]] = field(default_factory=list)
     inheritance_issues: List[Dict[str, Any]] = field(default_factory=list)
     import_propagations: List[Dict[str, Any]] = field(default_factory=list)
+    version_warnings: List[Dict[str, Any]] = field(default_factory=list)
     
     def add_warning(self, warning: RenameWarning) -> None:
         """Add a warning and update status flags."""
@@ -220,7 +248,8 @@ class EdgeCaseAnalysisResult:
             'dynamic_accesses': self.dynamic_accesses,
             'string_references': self.string_references,
             'inheritance_issues': self.inheritance_issues,
-            'import_propagations': self.import_propagations
+            'import_propagations': self.import_propagations,
+            'version_warnings': self.version_warnings
         }
 
 
@@ -624,8 +653,57 @@ class SymbolRenamer:
             
             if collision_info:
                 collisions.append(collision_info)
+
+        # Check for match pattern bindings (Python 3.10+)
+        for occurrence in self._find_match_pattern_occurrences(search_tree, new_name):
+            collisions.append({
+                'type': 'variable',
+                'name': new_name,
+                'line': occurrence['line'],
+                'column': occurrence['column'],
+                'context': occurrence['context']
+            })
         
         return collisions
+
+    def _find_match_pattern_occurrences(
+        self,
+        tree: ast.AST,
+        name: str
+    ) -> List[Dict[str, Any]]:
+        """Find occurrences of a name bound in match/case patterns (Python 3.10+)."""
+        if not has_ast_node_type('Match'):
+            return []
+
+        occurrences: List[Dict[str, Any]] = []
+        match_as = getattr(ast, 'MatchAs', None)
+        match_star = getattr(ast, 'MatchStar', None)
+        match_mapping = getattr(ast, 'MatchMapping', None)
+
+        for node in ast.walk(tree):
+            if match_as and isinstance(node, match_as):
+                if node.name == name:
+                    occurrences.append({
+                        "line": getattr(node, 'lineno', 0),
+                        "column": getattr(node, 'col_offset', 0),
+                        "context": "match_pattern_binding"
+                    })
+            if match_star and isinstance(node, match_star):
+                if node.name == name:
+                    occurrences.append({
+                        "line": getattr(node, 'lineno', 0),
+                        "column": getattr(node, 'col_offset', 0),
+                        "context": "match_star_binding"
+                    })
+            if match_mapping and isinstance(node, match_mapping):
+                if node.rest == name:
+                    occurrences.append({
+                        "line": getattr(node, 'lineno', 0),
+                        "column": getattr(node, 'col_offset', 0),
+                        "context": "match_mapping_rest_binding"
+                    })
+
+        return occurrences
     
     def _detect_dynamic_attribute_access(
         self,
@@ -1015,6 +1093,37 @@ class SymbolRenamer:
                         context=ref['line_content'],
                         suggestion=f"Review and update reference to '{old_name}' if needed"
                     ))
+
+                # 3b. Check for Python version-specific features
+                version_features = detect_version_specific_features(code)
+                for feature in version_features:
+                    if feature.get('supported') is False:
+                        warning_message = feature.get('warning') or (
+                            f"{feature.get('feature_name')} requires Python {feature.get('min_version')}+"
+                        )
+                        result.version_warnings.append({
+                            'file': file_path,
+                            'feature': feature.get('feature_name'),
+                            'min_version': feature.get('min_version'),
+                            'current_version': get_python_version_string(),
+                            'line': feature.get('line'),
+                            'column': feature.get('column'),
+                            'code_snippet': feature.get('code_snippet'),
+                            'warning': warning_message
+                        })
+                        result.add_warning(RenameWarning(
+                            level=WarningLevel.WARNING,
+                            warning_type='version_compatibility',
+                            message=warning_message,
+                            file_path=file_path,
+                            line_number=feature.get('line'),
+                            column=feature.get('column'),
+                            context=feature.get('code_snippet'),
+                            suggestion=(
+                                f"Upgrade to Python {feature.get('min_version')}+ "
+                                f"or refactor to avoid {feature.get('feature_name')}"
+                            )
+                        ))
                 
                 # 4. Check for overridden methods (only for method/function types)
                 if symbol_type in ('method', 'function'):
@@ -1516,6 +1625,16 @@ class SymbolRenamer:
                     "column": node.col_offset,
                     "context": context
                 })
+
+        # Include match pattern bindings (Python 3.10+)
+        match_occurrences = self._find_match_pattern_occurrences(search_tree, var_name)
+        if match_occurrences:
+            seen = {(o['line'], o['column']) for o in occurrences}
+            for occurrence in match_occurrences:
+                key = (occurrence['line'], occurrence['column'])
+                if key not in seen:
+                    seen.add(key)
+                    occurrences.append(occurrence)
         
         return occurrences
     
@@ -1572,6 +1691,14 @@ class SymbolRenamer:
                 }
             
             if key and key not in seen and occurrence:
+                seen.add(key)
+                occurrences.append(occurrence)
+
+        # Include match pattern bindings (Python 3.10+)
+        match_occurrences = self._find_match_pattern_occurrences(tree, name)
+        for occurrence in match_occurrences:
+            key = (occurrence['line'], occurrence['column'])
+            if key not in seen:
                 seen.add(key)
                 occurrences.append(occurrence)
         

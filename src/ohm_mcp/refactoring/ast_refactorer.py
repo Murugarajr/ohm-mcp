@@ -11,7 +11,11 @@ This module provides comprehensive AST-based refactoring with edge case handling
 - Class methods vs instance methods vs static methods
 - Functions with *args/**kwargs
 - Comprehensions and lambda expressions
-- Walrus operator (:=)
+- Walrus operator (:=) - Python 3.8+
+- Match/case statements - Python 3.10+
+- Type union syntax (X | Y) - Python 3.10+
+- Exception groups (try/except*) - Python 3.11+
+- F-string improvements - Python 3.12+
 
 Edge Case Behavior:
     - Async functions: Extracted methods are automatically made async if they contain await
@@ -19,6 +23,13 @@ Edge Case Behavior:
     - Closures: Captured variables are identified and passed as parameters
     - Context managers: Warnings about scope dependencies
     - *args/**kwargs: Properly captured as parameters
+    - Version-specific features: Detected and warnings generated for unsupported versions
+
+Version Compatibility:
+    - Python 3.8+: Walrus operator (:=), positional-only parameters
+    - Python 3.10+: Match/case statements, union type syntax (X | Y)
+    - Python 3.11+: Exception groups (except*)
+    - Python 3.12+: F-string improvements, type parameter syntax
 """
 
 import ast
@@ -27,6 +38,20 @@ import textwrap
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Set, Tuple, Optional, Any
+
+# Import version compatibility utilities
+from .python_version_compat import (
+    supports_walrus_operator,
+    supports_match_statement,
+    supports_union_type_syntax,
+    supports_exception_groups,
+    supports_fstring_arbitrary_expressions,
+    detect_version_specific_features,
+    check_code_compatibility,
+    get_python_version_string,
+    has_ast_node_type,
+    CompatibilityWarning,
+)
 
 
 # Configure logging
@@ -66,7 +91,14 @@ class RefactoringWarning:
 
 @dataclass
 class EdgeCaseInfo:
-    """Information about detected edge cases in the code block."""
+    """Information about detected edge cases in the code block.
+    
+    Includes detection for Python 3.8+ language features:
+    - Walrus operator (:=) - Python 3.8+
+    - Match/case statements - Python 3.10+
+    - Type union syntax (X | Y) - Python 3.10+
+    - Exception groups (except*) - Python 3.11+
+    """
     has_await: bool = False
     has_yield: bool = False
     has_yield_from: bool = False
@@ -80,6 +112,18 @@ class EdgeCaseInfo:
     decorators: List[str] = field(default_factory=list)
     warnings: List[RefactoringWarning] = field(default_factory=list)
     
+    # Python 3.10+ features
+    has_match_statement: bool = False
+    has_union_type_syntax: bool = False
+    match_subjects: List[str] = field(default_factory=list)
+    
+    # Python 3.11+ features
+    has_exception_groups: bool = False
+    exception_group_types: List[str] = field(default_factory=list)
+    
+    # Version compatibility warnings
+    version_warnings: List[Dict[str, Any]] = field(default_factory=list)
+    
     def add_warning(self, level: WarningLevel, warning_type: str, message: str,
                     line_number: Optional[int] = None, suggestion: Optional[str] = None):
         """Add a warning to the edge case info."""
@@ -90,6 +134,26 @@ class EdgeCaseInfo:
             line_number=line_number,
             suggestion=suggestion
         ))
+    
+    def add_version_warning(self, feature: str, min_version: str, line: int, 
+                           message: str, suggestion: Optional[str] = None):
+        """Add a version compatibility warning."""
+        self.version_warnings.append({
+            'feature': feature,
+            'min_version': min_version,
+            'current_version': get_python_version_string(),
+            'line': line,
+            'message': message,
+            'suggestion': suggestion
+        })
+        # Also add as a regular warning
+        self.add_warning(
+            WarningLevel.INFO,
+            f"python_version_{feature.lower().replace(' ', '_')}",
+            message,
+            line_number=line,
+            suggestion=suggestion
+        )
 
 
 # =============================================================================
@@ -243,8 +307,20 @@ class ASTExtractMethodRefactorer:
                 "has_closure_vars": list(edge_case_info.has_closure_vars),
                 "has_context_manager_vars": list(edge_case_info.has_context_manager_vars),
                 "method_type": edge_case_info.method_type,
-                "decorators": edge_case_info.decorators
-            }
+                "decorators": edge_case_info.decorators,
+                # Python 3.8+ features
+                "has_walrus_operator": bool(edge_case_info.has_walrus_vars),
+                "walrus_vars": list(edge_case_info.has_walrus_vars),
+                # Python 3.10+ features
+                "has_match_statement": edge_case_info.has_match_statement,
+                "match_subjects": edge_case_info.match_subjects,
+                "has_union_type_syntax": edge_case_info.has_union_type_syntax,
+                # Python 3.11+ features
+                "has_exception_groups": edge_case_info.has_exception_groups,
+                "exception_group_types": edge_case_info.exception_group_types,
+            },
+            "version_warnings": edge_case_info.version_warnings,
+            "python_version": get_python_version_string()
         }
     
     def _find_containing_function(
@@ -316,9 +392,61 @@ class ASTExtractMethodRefactorer:
                     suggestion="Consider restructuring to avoid extracting yield from"
                 )
             
-            # Check for walrus operator
+            # Check for walrus operator (Python 3.8+)
             if isinstance(node, ast.NamedExpr):
                 info.has_walrus_vars.add(node.target.id)
+                if supports_walrus_operator():
+                    info.add_version_warning(
+                        'Walrus Operator',
+                        '3.8',
+                        node.lineno if hasattr(node, 'lineno') else 0,
+                        f"Block uses walrus operator (:=) with variable '{node.target.id}'",
+                        suggestion="Walrus operator is supported in Python 3.8+"
+                    )
+            
+            # Check for match statement (Python 3.10+)
+            if has_ast_node_type('Match') and isinstance(node, getattr(ast, 'Match', type(None))):
+                info.has_match_statement = True
+                # Get the subject being matched
+                if hasattr(node, 'subject') and isinstance(node.subject, ast.Name):
+                    info.match_subjects.append(node.subject.id)
+                info.add_version_warning(
+                    'Match Statement',
+                    '3.10',
+                    node.lineno if hasattr(node, 'lineno') else 0,
+                    "Block contains match/case statement",
+                    suggestion="Match statements require Python 3.10+" if not supports_match_statement() else None
+                )
+            
+            # Check for exception groups / except* (Python 3.11+)
+            if has_ast_node_type('TryStar') and isinstance(node, getattr(ast, 'TryStar', type(None))):
+                info.has_exception_groups = True
+                # Get exception types
+                if hasattr(node, 'handlers'):
+                    for handler in node.handlers:
+                        if handler.type:
+                            info.exception_group_types.append(ast.unparse(handler.type))
+                info.add_version_warning(
+                    'Exception Groups',
+                    '3.11',
+                    node.lineno if hasattr(node, 'lineno') else 0,
+                    "Block contains except* (exception groups)",
+                    suggestion="Exception groups require Python 3.11+" if not supports_exception_groups() else None
+                )
+            
+            # Check for union type syntax in annotations (Python 3.10+)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+                # Check if this might be a type union (in annotation context)
+                # This is a heuristic - we check if it's in a function annotation
+                if self._is_likely_type_annotation(node, block_tree):
+                    info.has_union_type_syntax = True
+                    info.add_version_warning(
+                        'Union Type Syntax',
+                        '3.10',
+                        node.lineno if hasattr(node, 'lineno') else 0,
+                        "Block uses union type syntax (X | Y)",
+                        suggestion="Union type syntax requires Python 3.10+" if not supports_union_type_syntax() else None
+                    )
         
         # Check if containing function is async
         if isinstance(containing_function, ast.AsyncFunctionDef):
@@ -408,6 +536,30 @@ class ASTExtractMethodRefactorer:
             )
         
         return info
+    
+    def _is_likely_type_annotation(self, node: ast.AST, tree: ast.AST) -> bool:
+        """Check if a BinOp node is likely a type annotation (X | Y union syntax)."""
+        # Check if the node is within a function annotation context
+        for parent in ast.walk(tree):
+            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Check return annotation
+                if parent.returns is not None:
+                    for child in ast.walk(parent.returns):
+                        if child is node:
+                            return True
+                # Check argument annotations
+                for arg in parent.args.args + parent.args.kwonlyargs:
+                    if arg.annotation is not None:
+                        for child in ast.walk(arg.annotation):
+                            if child is node:
+                                return True
+            elif isinstance(parent, ast.AnnAssign):
+                # Variable annotation
+                if parent.annotation is not None:
+                    for child in ast.walk(parent.annotation):
+                        if child is node:
+                            return True
+        return False
     
     def _find_outer_scope_variables(
         self,
