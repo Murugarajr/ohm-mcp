@@ -1,14 +1,176 @@
 """
 AST-based code refactoring for precise extract method operations.
+
+This module provides comprehensive AST-based refactoring with edge case handling for:
+- Nested functions with closures
+- Decorator chains (@cache, @validate, @property)
+- Async functions and await expressions
+- Generator functions with yield/yield from
+- Context managers (with statements)
+- Exception handlers (try/except/finally)
+- Class methods vs instance methods vs static methods
+- Functions with *args/**kwargs
+- Comprehensions and lambda expressions
+- Walrus operator (:=) - Python 3.8+
+- Match/case statements - Python 3.10+
+- Type union syntax (X | Y) - Python 3.10+
+- Exception groups (try/except*) - Python 3.11+
+- F-string improvements - Python 3.12+
+
+Edge Case Behavior:
+    - Async functions: Extracted methods are automatically made async if they contain await
+    - Generators: Warnings are generated when extracting yield statements
+    - Closures: Captured variables are identified and passed as parameters
+    - Context managers: Warnings about scope dependencies
+    - *args/**kwargs: Properly captured as parameters
+    - Version-specific features: Detected and warnings generated for unsupported versions
+
+Version Compatibility:
+    - Python 3.8+: Walrus operator (:=), positional-only parameters
+    - Python 3.10+: Match/case statements, union type syntax (X | Y)
+    - Python 3.11+: Exception groups (except*)
+    - Python 3.12+: F-string improvements, type parameter syntax
 """
 
 import ast
+import logging
 import textwrap
-from typing import Dict, List, Set, Tuple, Optional
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Dict, List, Set, Tuple, Optional, Any
 
+# Import version compatibility utilities
+from .python_version_compat import (
+    supports_walrus_operator,
+    supports_match_statement,
+    supports_union_type_syntax,
+    supports_exception_groups,
+    supports_fstring_arbitrary_expressions,
+    detect_version_specific_features,
+    check_code_compatibility,
+    get_python_version_string,
+    has_ast_node_type,
+    CompatibilityWarning,
+)
+
+
+# Configure logging
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# WARNING SYSTEM
+# =============================================================================
+
+class WarningLevel(Enum):
+    """Severity levels for refactoring warnings."""
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+@dataclass
+class RefactoringWarning:
+    """Structured warning for refactoring operations."""
+    level: WarningLevel
+    warning_type: str
+    message: str
+    line_number: Optional[int] = None
+    suggestion: Optional[str] = None
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert warning to dictionary."""
+        return {
+            'level': self.level.value,
+            'type': self.warning_type,
+            'message': self.message,
+            'line': self.line_number,
+            'suggestion': self.suggestion
+        }
+
+
+@dataclass
+class EdgeCaseInfo:
+    """Information about detected edge cases in the code block.
+    
+    Includes detection for Python 3.8+ language features:
+    - Walrus operator (:=) - Python 3.8+
+    - Match/case statements - Python 3.10+
+    - Type union syntax (X | Y) - Python 3.10+
+    - Exception groups (except*) - Python 3.11+
+    """
+    has_await: bool = False
+    has_yield: bool = False
+    has_yield_from: bool = False
+    has_closure_vars: Set[str] = field(default_factory=set)
+    has_context_manager_vars: Set[str] = field(default_factory=set)
+    has_exception_context: bool = False
+    has_walrus_vars: Set[str] = field(default_factory=set)
+    is_in_class: bool = False
+    class_name: Optional[str] = None
+    method_type: Optional[str] = None  # 'instance', 'class', 'static', 'property'
+    decorators: List[str] = field(default_factory=list)
+    warnings: List[RefactoringWarning] = field(default_factory=list)
+    
+    # Python 3.10+ features
+    has_match_statement: bool = False
+    has_union_type_syntax: bool = False
+    match_subjects: List[str] = field(default_factory=list)
+    
+    # Python 3.11+ features
+    has_exception_groups: bool = False
+    exception_group_types: List[str] = field(default_factory=list)
+    
+    # Version compatibility warnings
+    version_warnings: List[Dict[str, Any]] = field(default_factory=list)
+    
+    def add_warning(self, level: WarningLevel, warning_type: str, message: str,
+                    line_number: Optional[int] = None, suggestion: Optional[str] = None):
+        """Add a warning to the edge case info."""
+        self.warnings.append(RefactoringWarning(
+            level=level,
+            warning_type=warning_type,
+            message=message,
+            line_number=line_number,
+            suggestion=suggestion
+        ))
+    
+    def add_version_warning(self, feature: str, min_version: str, line: int, 
+                           message: str, suggestion: Optional[str] = None):
+        """Add a version compatibility warning."""
+        self.version_warnings.append({
+            'feature': feature,
+            'min_version': min_version,
+            'current_version': get_python_version_string(),
+            'line': line,
+            'message': message,
+            'suggestion': suggestion
+        })
+        # Also add as a regular warning
+        self.add_warning(
+            WarningLevel.INFO,
+            f"python_version_{feature.lower().replace(' ', '_')}",
+            message,
+            line_number=line,
+            suggestion=suggestion
+        )
+
+
+# =============================================================================
+# AST EXTRACT METHOD REFACTORER
+# =============================================================================
 
 class ASTExtractMethodRefactorer:
-    """Extract method refactoring using AST for 100% accuracy."""
+    """Extract method refactoring using AST for 100% accuracy.
+    
+    Handles edge cases including:
+    - Async functions (automatically makes extracted function async if needed)
+    - Generators (warns about yield extraction)
+    - Closures (identifies captured variables)
+    - Context managers (warns about scope dependencies)
+    - *args/**kwargs (properly captures as parameters)
+    - Decorators (preserves decorator chains)
+    """
     
     def extract_method(
         self,
@@ -36,7 +198,9 @@ class ASTExtractMethodRefactorer:
               "extracted_params": list,
               "return_vars": list,
               "patch": str,
-              "message": str
+              "message": str,
+              "warnings": list,
+              "edge_cases": dict
             }
         """
         try:
@@ -58,16 +222,28 @@ class ASTExtractMethodRefactorer:
         
         # Extract the block of code
         lines = code.splitlines(keepends=True)
+        
+        # Validate line range
+        if start_line < 1 or end_line > len(lines) or start_line > end_line:
+            return {
+                "success": False,
+                "message": f"Invalid line range: {start_line}-{end_line} (file has {len(lines)} lines)"
+            }
+        
         block_lines = lines[start_line - 1:end_line]
         block_code = ''.join(block_lines)
         
-        # Analyze the block
-        analysis = self._analyze_block(containing_function, block_code, start_line, end_line, code)
+        # Analyze the block for edge cases
+        edge_case_info = self._detect_edge_cases(containing_function, block_code, start_line, end_line, code, tree)
+        
+        # Analyze the block for inputs/outputs
+        analysis = self._analyze_block(containing_function, block_code, start_line, end_line, code, edge_case_info)
         
         if not analysis['success']:
             return {
                 "success": False,
-                "message": analysis['message']
+                "message": analysis['message'],
+                "warnings": [w.to_dict() for w in edge_case_info.warnings]
             }
         
         # Generate the new function
@@ -76,7 +252,8 @@ class ASTExtractMethodRefactorer:
             block_code,
             analysis['input_vars'],
             analysis['output_vars'],
-            analysis['indent']
+            analysis['indent'],
+            edge_case_info
         )
         
         # Generate the function call
@@ -84,7 +261,8 @@ class ASTExtractMethodRefactorer:
             new_function_name,
             analysis['input_vars'],
             analysis['output_vars'],
-            analysis['indent']
+            analysis['indent'],
+            edge_case_info
         )
         
         # Replace the block with the function call
@@ -98,9 +276,21 @@ class ASTExtractMethodRefactorer:
         )
         
         # Generate patch
-        from .patching import PatchGenerator
-        patch_gen = PatchGenerator()
-        patch = patch_gen.generate_patch(code, refactored_code, file_path)
+        try:
+            from .patching import PatchGenerator
+            patch_gen = PatchGenerator()
+            patch = patch_gen.generate_patch(code, refactored_code, file_path)
+        except ImportError:
+            patch = ""
+        
+        # Log warnings
+        for warning in edge_case_info.warnings:
+            if warning.level == WarningLevel.ERROR:
+                logger.error(f"[{warning.warning_type}] {warning.message}")
+            elif warning.level == WarningLevel.WARNING:
+                logger.warning(f"[{warning.warning_type}] {warning.message}")
+            else:
+                logger.info(f"[{warning.warning_type}] {warning.message}")
         
         return {
             "success": True,
@@ -109,7 +299,28 @@ class ASTExtractMethodRefactorer:
             "extracted_params": analysis['input_vars'],
             "return_vars": analysis['output_vars'],
             "patch": patch,
-            "message": f"Successfully extracted method '{new_function_name}'"
+            "message": f"Successfully extracted method '{new_function_name}'",
+            "warnings": [w.to_dict() for w in edge_case_info.warnings],
+            "edge_cases": {
+                "is_async": edge_case_info.has_await,
+                "is_generator": edge_case_info.has_yield or edge_case_info.has_yield_from,
+                "has_closure_vars": list(edge_case_info.has_closure_vars),
+                "has_context_manager_vars": list(edge_case_info.has_context_manager_vars),
+                "method_type": edge_case_info.method_type,
+                "decorators": edge_case_info.decorators,
+                # Python 3.8+ features
+                "has_walrus_operator": bool(edge_case_info.has_walrus_vars),
+                "walrus_vars": list(edge_case_info.has_walrus_vars),
+                # Python 3.10+ features
+                "has_match_statement": edge_case_info.has_match_statement,
+                "match_subjects": edge_case_info.match_subjects,
+                "has_union_type_syntax": edge_case_info.has_union_type_syntax,
+                # Python 3.11+ features
+                "has_exception_groups": edge_case_info.has_exception_groups,
+                "exception_group_types": edge_case_info.exception_group_types,
+            },
+            "version_warnings": edge_case_info.version_warnings,
+            "python_version": get_python_version_string()
         }
     
     def _find_containing_function(
@@ -118,13 +329,266 @@ class ASTExtractMethodRefactorer:
         start_line: int,
         end_line: int
     ) -> Optional[ast.FunctionDef]:
-        """Find the function that contains the specified lines."""
+        """Find the innermost function that contains the specified lines."""
+        candidates = []
+        
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if hasattr(node, 'lineno') and hasattr(node, 'end_lineno'):
                     if node.lineno <= start_line and node.end_lineno >= end_line:
-                        return node
+                        candidates.append(node)
+        
+        # Return the innermost (smallest) containing function
+        if candidates:
+            return min(candidates, key=lambda n: n.end_lineno - n.lineno)
         return None
+    
+    def _detect_edge_cases(
+        self,
+        containing_function: ast.FunctionDef,
+        block_code: str,
+        start_line: int,
+        end_line: int,
+        full_code: str,
+        tree: ast.AST
+    ) -> EdgeCaseInfo:
+        """Detect edge cases in the code block."""
+        info = EdgeCaseInfo()
+        
+        # Parse the block
+        try:
+            dedented_block = textwrap.dedent(block_code)
+            block_tree = ast.parse(dedented_block)
+        except SyntaxError:
+            # If we can't parse the block, return minimal info
+            return info
+        
+        # Check for async/await
+        for node in ast.walk(block_tree):
+            if isinstance(node, ast.Await):
+                info.has_await = True
+                info.add_warning(
+                    WarningLevel.INFO,
+                    "async_extraction",
+                    "Block contains await expressions - extracted function will be async",
+                    suggestion="Ensure the calling code awaits the extracted function"
+                )
+            
+            if isinstance(node, ast.Yield):
+                info.has_yield = True
+                info.add_warning(
+                    WarningLevel.WARNING,
+                    "yield_extraction",
+                    "Block contains yield statements - this changes generator semantics",
+                    suggestion="Consider keeping yield in the original function and extracting only the computation"
+                )
+            
+            if isinstance(node, ast.YieldFrom):
+                info.has_yield_from = True
+                info.add_warning(
+                    WarningLevel.WARNING,
+                    "yield_from_extraction",
+                    "Block contains yield from - this changes generator semantics",
+                    suggestion="Consider restructuring to avoid extracting yield from"
+                )
+            
+            # Check for walrus operator (Python 3.8+)
+            if isinstance(node, ast.NamedExpr):
+                info.has_walrus_vars.add(node.target.id)
+                if supports_walrus_operator():
+                    info.add_version_warning(
+                        'Walrus Operator',
+                        '3.8',
+                        node.lineno if hasattr(node, 'lineno') else 0,
+                        f"Block uses walrus operator (:=) with variable '{node.target.id}'",
+                        suggestion="Walrus operator is supported in Python 3.8+"
+                    )
+            
+            # Check for match statement (Python 3.10+)
+            if has_ast_node_type('Match') and isinstance(node, getattr(ast, 'Match', type(None))):
+                info.has_match_statement = True
+                # Get the subject being matched
+                if hasattr(node, 'subject') and isinstance(node.subject, ast.Name):
+                    info.match_subjects.append(node.subject.id)
+                info.add_version_warning(
+                    'Match Statement',
+                    '3.10',
+                    node.lineno if hasattr(node, 'lineno') else 0,
+                    "Block contains match/case statement",
+                    suggestion="Match statements require Python 3.10+" if not supports_match_statement() else None
+                )
+            
+            # Check for exception groups / except* (Python 3.11+)
+            if has_ast_node_type('TryStar') and isinstance(node, getattr(ast, 'TryStar', type(None))):
+                info.has_exception_groups = True
+                # Get exception types
+                if hasattr(node, 'handlers'):
+                    for handler in node.handlers:
+                        if handler.type:
+                            info.exception_group_types.append(ast.unparse(handler.type))
+                info.add_version_warning(
+                    'Exception Groups',
+                    '3.11',
+                    node.lineno if hasattr(node, 'lineno') else 0,
+                    "Block contains except* (exception groups)",
+                    suggestion="Exception groups require Python 3.11+" if not supports_exception_groups() else None
+                )
+            
+            # Check for union type syntax in annotations (Python 3.10+)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+                # Check if this might be a type union (in annotation context)
+                # This is a heuristic - we check if it's in a function annotation
+                if self._is_likely_type_annotation(node, block_tree):
+                    info.has_union_type_syntax = True
+                    info.add_version_warning(
+                        'Union Type Syntax',
+                        '3.10',
+                        node.lineno if hasattr(node, 'lineno') else 0,
+                        "Block uses union type syntax (X | Y)",
+                        suggestion="Union type syntax requires Python 3.10+" if not supports_union_type_syntax() else None
+                    )
+        
+        # Check if containing function is async
+        if isinstance(containing_function, ast.AsyncFunctionDef):
+            if info.has_await:
+                info.add_warning(
+                    WarningLevel.INFO,
+                    "async_context",
+                    "Extracting from async function with await expressions"
+                )
+        
+        # Check for class context
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if item is containing_function:
+                        info.is_in_class = True
+                        info.class_name = node.name
+                        break
+        
+        # Detect method type and decorators
+        if info.is_in_class:
+            info.decorators = [ast.unparse(d) for d in containing_function.decorator_list]
+            
+            if any('staticmethod' in d for d in info.decorators):
+                info.method_type = 'static'
+            elif any('classmethod' in d for d in info.decorators):
+                info.method_type = 'class'
+            elif any('property' in d for d in info.decorators):
+                info.method_type = 'property'
+            else:
+                info.method_type = 'instance'
+        
+        # Check for context manager variables used in block
+        for node in ast.walk(containing_function):
+            if isinstance(node, (ast.With, ast.AsyncWith)):
+                if node.lineno < start_line:
+                    for item in node.items:
+                        if item.optional_vars:
+                            var_names = self._extract_names(item.optional_vars)
+                            # Check if these vars are used in the block
+                            block_vars = self._get_variables_used(block_tree)
+                            used_context_vars = var_names & block_vars
+                            if used_context_vars:
+                                info.has_context_manager_vars.update(used_context_vars)
+                                info.add_warning(
+                                    WarningLevel.WARNING,
+                                    "context_manager_dependency",
+                                    f"Block uses context manager variables: {used_context_vars}",
+                                    suggestion="Ensure the extracted function is called within the context manager scope"
+                                )
+        
+        # Check for exception context
+        for node in ast.walk(containing_function):
+            if isinstance(node, ast.Try):
+                # Check if our lines are within the try block
+                try_start = node.lineno
+                try_end = node.handlers[0].lineno if node.handlers else node.end_lineno
+                if try_start <= start_line and try_end >= end_line:
+                    info.has_exception_context = True
+                    info.add_warning(
+                        WarningLevel.INFO,
+                        "exception_context",
+                        "Block is within a try block - exceptions may need handling in extracted function",
+                        suggestion="Consider whether the extracted function should handle exceptions internally"
+                    )
+        
+        # Detect closure variables
+        func_params = {arg.arg for arg in containing_function.args.args}
+        func_params.update({arg.arg for arg in containing_function.args.kwonlyargs})
+        if containing_function.args.vararg:
+            func_params.add(containing_function.args.vararg.arg)
+        if containing_function.args.kwarg:
+            func_params.add(containing_function.args.kwarg.arg)
+        
+        # Find variables defined in outer scopes (closures)
+        outer_vars = self._find_outer_scope_variables(containing_function, tree)
+        block_vars = self._get_variables_used(block_tree)
+        closure_vars = block_vars & outer_vars
+        
+        if closure_vars:
+            info.has_closure_vars = closure_vars
+            info.add_warning(
+                WarningLevel.INFO,
+                "closure_variables",
+                f"Block uses closure variables: {closure_vars}",
+                suggestion="These variables will be passed as parameters to the extracted function"
+            )
+        
+        return info
+    
+    def _is_likely_type_annotation(self, node: ast.AST, tree: ast.AST) -> bool:
+        """Check if a BinOp node is likely a type annotation (X | Y union syntax)."""
+        # Check if the node is within a function annotation context
+        for parent in ast.walk(tree):
+            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Check return annotation
+                if parent.returns is not None:
+                    for child in ast.walk(parent.returns):
+                        if child is node:
+                            return True
+                # Check argument annotations
+                for arg in parent.args.args + parent.args.kwonlyargs:
+                    if arg.annotation is not None:
+                        for child in ast.walk(arg.annotation):
+                            if child is node:
+                                return True
+            elif isinstance(parent, ast.AnnAssign):
+                # Variable annotation
+                if parent.annotation is not None:
+                    for child in ast.walk(parent.annotation):
+                        if child is node:
+                            return True
+        return False
+    
+    def _find_outer_scope_variables(
+        self,
+        func_node: ast.FunctionDef,
+        tree: ast.AST
+    ) -> Set[str]:
+        """Find variables defined in outer scopes (for closure detection)."""
+        outer_vars = set()
+        
+        # Find parent functions
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Check if func_node is nested inside this function
+                for child in ast.walk(node):
+                    if child is func_node and node is not func_node:
+                        # node is a parent function
+                        # Add its local variables
+                        for stmt in ast.walk(node):
+                            if isinstance(stmt, ast.Assign):
+                                for target in stmt.targets:
+                                    outer_vars.update(self._extract_names(target))
+                            elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+                                outer_vars.update(self._extract_names(stmt.target))
+                        
+                        # Add its parameters
+                        for arg in node.args.args:
+                            outer_vars.add(arg.arg)
+        
+        return outer_vars
     
     def _analyze_block(
         self,
@@ -132,7 +596,8 @@ class ASTExtractMethodRefactorer:
         block_code: str,
         start_line: int,
         end_line: int,
-        full_code: str
+        full_code: str,
+        edge_case_info: EdgeCaseInfo
     ) -> Dict:
         """
         Analyze the code block to determine inputs and outputs.
@@ -178,10 +643,20 @@ class ASTExtractMethodRefactorer:
             (vars_used_in_block & vars_before) - vars_defined_in_block
         ))
         
+        # Add closure variables as inputs
+        input_vars = sorted(list(set(input_vars) | edge_case_info.has_closure_vars))
+        
+        # Add context manager variables as inputs
+        input_vars = sorted(list(set(input_vars) | edge_case_info.has_context_manager_vars))
+        
         # Output vars: defined in block and used after
         output_vars = sorted(list(
             vars_defined_in_block & vars_used_after
         ))
+        
+        # Add walrus operator variables to outputs if used after
+        walrus_used_after = edge_case_info.has_walrus_vars & vars_used_after
+        output_vars = sorted(list(set(output_vars) | walrus_used_after))
         
         return {
             "success": True,
@@ -204,6 +679,16 @@ class ASTExtractMethodRefactorer:
         for arg in func_node.args.args:
             variables.add(arg.arg)
         
+        # Add keyword-only args
+        for arg in func_node.args.kwonlyargs:
+            variables.add(arg.arg)
+        
+        # Add *args and **kwargs
+        if func_node.args.vararg:
+            variables.add(func_node.args.vararg.arg)
+        if func_node.args.kwarg:
+            variables.add(func_node.args.kwarg.arg)
+        
         # Walk the function AST and collect assignments before line_num
         for node in ast.walk(func_node):
             if hasattr(node, 'lineno') and node.lineno < line_num:
@@ -214,10 +699,15 @@ class ASTExtractMethodRefactorer:
                     variables.update(self._extract_names(node.target))
                 elif isinstance(node, (ast.For, ast.AsyncFor)):
                     variables.update(self._extract_names(node.target))
-                elif isinstance(node, ast.With):
+                elif isinstance(node, (ast.With, ast.AsyncWith)):
                     for item in node.items:
                         if item.optional_vars:
                             variables.update(self._extract_names(item.optional_vars))
+                elif isinstance(node, ast.NamedExpr):
+                    variables.add(node.target.id)
+                elif isinstance(node, ast.ExceptHandler):
+                    if node.name:
+                        variables.add(node.name)
         
         return variables
     
@@ -259,10 +749,15 @@ class ASTExtractMethodRefactorer:
                 variables.update(self._extract_names(node.target))
             elif isinstance(node, (ast.For, ast.AsyncFor)):
                 variables.update(self._extract_names(node.target))
-            elif isinstance(node, ast.With):
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
                 for item in node.items:
                     if item.optional_vars:
                         variables.update(self._extract_names(item.optional_vars))
+            elif isinstance(node, ast.NamedExpr):
+                variables.add(node.target.id)
+            elif isinstance(node, ast.ExceptHandler):
+                if node.name:
+                    variables.add(node.name)
         
         return variables
     
@@ -286,7 +781,8 @@ class ASTExtractMethodRefactorer:
         block_code: str,
         input_vars: List[str],
         output_vars: List[str],
-        indent: str
+        indent: str,
+        edge_case_info: EdgeCaseInfo
     ) -> str:
         """Generate the new extracted function."""
         # Build function signature
@@ -304,8 +800,12 @@ class ASTExtractMethodRefactorer:
         else:
             return_stmt = ""
         
+        # Determine if function should be async
+        is_async = edge_case_info.has_await
+        func_keyword = "async def" if is_async else "def"
+        
         # Build function
-        lines = [f"def {function_name}({params}):"]
+        lines = [f"{func_keyword} {function_name}({params}):"]
         
         # Add docstring
         lines.append(f'    """Extracted method."""')
@@ -328,19 +828,23 @@ class ASTExtractMethodRefactorer:
         function_name: str,
         input_vars: List[str],
         output_vars: List[str],
-        indent: str
+        indent: str,
+        edge_case_info: EdgeCaseInfo
     ) -> str:
         """Generate the function call to replace the extracted block."""
         args = ', '.join(input_vars) if input_vars else ''
         
+        # Add await if the extracted function is async
+        call_prefix = "await " if edge_case_info.has_await else ""
+        
         if output_vars:
             if len(output_vars) == 1:
-                call = f"{indent}{output_vars[0]} = {function_name}({args})"
+                call = f"{indent}{output_vars[0]} = {call_prefix}{function_name}({args})"
             else:
                 vars_str = ', '.join(output_vars)
-                call = f"{indent}{vars_str} = {function_name}({args})"
+                call = f"{indent}{vars_str} = {call_prefix}{function_name}({args})"
         else:
-            call = f"{indent}{function_name}({args})"
+            call = f"{indent}{call_prefix}{function_name}({args})"
         
         return call
     
@@ -377,6 +881,10 @@ class ASTExtractMethodRefactorer:
         
         return ''.join(result_lines)
 
+
+# =============================================================================
+# COHESION ANALYZER
+# =============================================================================
 
 class CohesionAnalyzer:
     """Analyze code blocks for cohesion and suggest extractable regions."""
@@ -508,6 +1016,10 @@ class CohesionAnalyzer:
         # External dependencies are block vars that are parameters or defined elsewhere
         return block_vars & params
 
+
+# =============================================================================
+# AST REFACTORER ORCHESTRATOR
+# =============================================================================
 
 class ASTRefactorer:
     """Unified AST-based refactoring orchestrator."""

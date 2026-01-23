@@ -140,11 +140,19 @@ class CharacterizationTestGenerator:
             if arg.arg in ['self', 'cls']:
                 continue
             
-            param_type = self._infer_param_type(func_node, arg.arg)
+            # First check for type annotation, then infer from usage
+            annotation = ast.unparse(arg.annotation) if arg.annotation else None
+            if annotation:
+                # Use annotation to determine type
+                param_type = self._annotation_to_type(annotation)
+            else:
+                # Fall back to inference from usage
+                param_type = self._infer_param_type(func_node, arg.arg)
+            
             param_info = {
                 'name': arg.arg,
                 'type': param_type,
-                'annotation': ast.unparse(arg.annotation) if arg.annotation else None
+                'annotation': annotation
             }
             params.append(param_info)
         
@@ -163,6 +171,60 @@ class CharacterizationTestGenerator:
             'test_cases': test_cases,
             'test_case_count': len(test_cases)
         }
+    
+    def _annotation_to_type(self, annotation: str) -> str:
+        """Convert type annotation string to a type category for test generation."""
+        # Normalize the annotation
+        annotation = annotation.strip()
+        
+        # Direct type mappings
+        type_map = {
+            'int': 'int',
+            'str': 'str',
+            'float': 'float',
+            'bool': 'bool',
+            'list': 'list',
+            'dict': 'dict',
+            'tuple': 'tuple',
+            'set': 'set',
+            'bytes': 'bytes',
+            'None': 'None',
+        }
+        
+        # Check direct match
+        if annotation in type_map:
+            return type_map[annotation]
+        
+        # Check for Optional types
+        if annotation.startswith('Optional[') or annotation.startswith('Optional '):
+            return 'Optional'
+        
+        # Check for List types
+        if annotation.startswith('List[') or annotation.startswith('list['):
+            return 'list'
+        
+        # Check for Dict types
+        if annotation.startswith('Dict[') or annotation.startswith('dict['):
+            return 'dict'
+        
+        # Check for Set types
+        if annotation.startswith('Set[') or annotation.startswith('set['):
+            return 'set'
+        
+        # Check for Tuple types
+        if annotation.startswith('Tuple[') or annotation.startswith('tuple['):
+            return 'tuple'
+        
+        # Check for Union types
+        if annotation.startswith('Union['):
+            return 'Union'
+        
+        # Check for Iterable/Sequence types
+        if 'Iterable' in annotation or 'Sequence' in annotation:
+            return 'iterable'
+        
+        # Default to Any for unknown types
+        return 'Any'
     
     def _infer_param_type(self, func_node: ast.FunctionDef, param_name: str) -> str:
         """Infer parameter type from usage."""
@@ -392,6 +454,9 @@ class CharacterizationTestGenerator:
 class TestCaseEnhancer:
     """Enhance generated tests with more sophisticated test cases."""
     
+    # Prevent pytest from collecting this class as a test
+    __test__ = False
+    
     def add_property_based_tests(self, func_info: Dict) -> List[str]:
         """Generate property-based tests using hypothesis."""
         lines = []
@@ -437,8 +502,15 @@ class TestCaseEnhancer:
         return strategies.get(param_type, 'text()')
 
 
-class TestGenerator:
-    """Unified test generation orchestrator."""
+class CharacterizationTestOrchestrator:
+    """Unified test generation orchestrator.
+    
+    Note: This class was renamed from 'TestGenerator' to avoid pytest
+    collection warnings (pytest collects classes starting with 'Test').
+    """
+    
+    # Prevent pytest from collecting this class as a test
+    __test__ = False
     
     def __init__(self):
         self.char_test_gen = CharacterizationTestGenerator()
@@ -467,3 +539,7 @@ class TestGenerator:
     ) -> Dict:
         """Generate tests for a specific function only."""
         return self.char_test_gen.generate_test_for_function(code, function_name, file_path)
+
+
+# Backward compatibility alias
+TestGenerator = CharacterizationTestOrchestrator

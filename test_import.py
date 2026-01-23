@@ -16,8 +16,12 @@ except ImportError as e:
     import_success = False
 
 
-async def test_server():
-    """Test the ohm_mcp.server import and basic functionality."""
+async def check_server():
+    """Check the ohm_mcp.server import and basic functionality.
+    
+    Note: This function is named 'check_server' instead of 'test_server'
+    to avoid pytest collection - this is a script, not a pytest test.
+    """
     try:
         print("Testing import of ohm_mcp.server...")
         if not import_success:
@@ -43,4 +47,4 @@ async def test_server():
         traceback.print_exc()
 
 if __name__ == "__main__":
-    asyncio.run(test_server())
+    asyncio.run(check_server())
