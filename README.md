@@ -719,21 +719,21 @@ generate_quality_report(format="html") → open dashboard → track trends
 │  🔍 Code Quality Dashboard                  │
 ├─────────────────────────────────────────────┤
 │                                             │
-│       ╭─────────╮     📁 Overview          │
-│       │   85    │     Files: 47            │
-│       │  /100   │     Lines: 12,450        │
-│       ╰─────────╯     Tech Debt: 23        │
+│       ╭─────────╮     📁 Overview           │
+│       │   85    │     Files: 47             │
+│       │  /100   │     Lines: 12,450         │
+│       ╰─────────╯     Tech Debt: 23         │
 │     Health Score                            │
 │                                             │
 ├─────────────────────────────────────────────┤
-│  📊 Type Coverage       ⚡ Performance      │
-│  ████████░░ 67%         🔴 4 nested loops  │
-│  120/180 typed          🟡 2 mutable args  │
+│  📊 Type Coverage       ⚡ Performance       │
+│  ████████░░ 67%         🔴 4 nested loops   │
+│  120/180 typed          🟡 2 mutable args   │
 ├─────────────────────────────────────────────┤
 │  🗑️ Dead Code           📋 Duplication      │
-│  8 imports              3 exact            │
-│  12 variables           5 near             │
-│  3 functions                               │
+│  8 imports              3 exact             │
+│  12 variables           5 near              │
+│  3 functions                                │
 └─────────────────────────────────────────────┘
 ```
 
