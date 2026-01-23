@@ -18,7 +18,6 @@ except ImportError as e:
 
 async def check_server():
     """Check the ohm_mcp.server import and basic functionality.
-    
     Note: This function is named 'check_server' instead of 'test_server'
     to avoid pytest collection - this is a script, not a pytest test.
     """
