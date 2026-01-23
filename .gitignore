@@ -161,6 +161,7 @@ cython_debug/
 
 # MacOS
 .DS_Store
+**/SKILL.md
 .AppleDouble
 .LSOverride
 Icon
