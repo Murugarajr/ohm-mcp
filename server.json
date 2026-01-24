@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Murugarajr/ohm-mcp",
+  "description": "AST-based Python refactoring MCP server with safe automated refactorings and rollback",
+  "repository": {
+    "url": "https://github.com/Murugarajr/ohm-mcp",
+    "source": "github"
+  },
+  "homepage": "https://www.ohm-mcp.dev",
+  "license": "MIT",
+  "version": "1.0.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "ohm-mcp",
+      "version": "1.0.1",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "pypi",
+      "identifier": "ohm-mcp",
+      "version": "1.0.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

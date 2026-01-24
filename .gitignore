@@ -219,3 +219,10 @@ yarn-error.log*
 *.tmp
 *.temp
 *.bak
+
+# mcp
+.mcpregistry_github_token
+.mcpregistry_dns_token
+.mcpregistry_registry_token
+*.token
+.mcp-publisher/
