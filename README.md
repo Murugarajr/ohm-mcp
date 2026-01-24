@@ -74,6 +74,8 @@ npx -y ohm-mcp@latest
 
 This is the easiest way to get started. Just add the configuration to your AI assistant (see [IDE Configuration](#ide-configuration) below).
 
+**MCP Registry:** mcp-name: io.github.murugarajr/ohm-mcp
+
 #### 🐍 **Alternative: PyPI Method (For local development)**
 
 Use this method when you need to:
